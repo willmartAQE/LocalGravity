@@ -37,7 +37,9 @@ import { validationManager } from '../validation/manager'
 import { gitWorkspaceManager } from '../git/manager'
 import { diagnosticsManager } from '../diagnostics/manager'
 import { semanticIndexManager } from '../indexing/manager'
+import { attachmentManager } from '../attachments/manager'
 import type { EngineConfig, EngineStatus, ChatMessage, ChatRequestOptions } from '../engine/types'
+import type { AgentAttachmentContextInput } from '@shared/context'
 import type { BackendConfig, DownloadProgress, ModelSource } from '../backends/types'
 
 const execFileAsync = promisify(execFile)
@@ -692,6 +694,7 @@ ${rtfContent}\\par
     editorContext?: {
       activeFile?: { path: string; content: string; isDirty: boolean }
       openFilePaths?: string[]
+      attachments?: AgentAttachmentContextInput[]
     }
   }) => {
     const wc = event.sender
@@ -755,7 +758,9 @@ ${rtfContent}\\par
         (tokensPerSecond) => {
           latestTokensPerSecond = tokensPerSecond
           wc.send('engine:metrics', { tokensPerSecond })
-        }
+        },
+        // Snapshot of the exact local context selected for this task.
+        (snapshot) => wc.send('agent:contextSnapshot', snapshot)
       )
       return { success: execution.success, error: execution.error }
     } catch (error) {
@@ -1081,6 +1086,7 @@ ${rtfContent}\\par
 
   // Elimina conversazione
   ipcMain.handle('conversations:delete', async (_e, id: string) => {
+    await attachmentManager.deleteConversationAttachments(id)
     deleteConversation(id)
     return { success: true }
   })

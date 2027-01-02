@@ -8,6 +8,7 @@ import { CheckpointManager } from '../src/main/checkpoints/manager'
 import { GitWorkspaceManager } from '../src/main/git/manager'
 import { DiagnosticsManager, parseDiagnosticOutput } from '../src/main/diagnostics/manager'
 import { processAttachmentBuffer } from '../src/main/attachments/extract'
+import { ConversationAttachmentStore } from '../src/main/attachments/storage'
 import { ToolsManager } from '../src/main/tools'
 
 const root = await fs.mkdtemp(join(tmpdir(), 'iuman-workspace-tools-'))
@@ -114,6 +115,23 @@ try {
   assert.match(pdf.context, /--- PDF PAGE 1 OF 2 ---[\s\S]*PAGE ONE ALPHA/)
   assert.match(pdf.context, /--- PDF PAGE 2 OF 2 ---[\s\S]*PAGE TWO OMEGA/)
   assert(pdf.context.indexOf('PAGE ONE ALPHA') < pdf.context.indexOf('PAGE TWO OMEGA'))
+  const scannedPdf = await processAttachmentBuffer('scanned-invoice.pdf', await fs.readFile('tests/fixtures/scanned-invoice.pdf'), 'application/pdf')
+  assert.match(scannedPdf.context, /Pages: 1/)
+  assert.match(scannedPdf.context, /OCR pages: 1/)
+  assert.match(scannedPdf.context, /INVOICE 2027/i)
+  assert.match(scannedPdf.context, /1,250\.00/)
+
+  const attachmentStore = new ConversationAttachmentStore(join(root, 'attachments'))
+  const persisted = await attachmentStore.write('conversation_1', [textAttachment, scannedPdf, textAttachment])
+  assert.equal(persisted.length, 3)
+  const savedAttachments = await attachmentStore.list('conversation_1')
+  assert.deepEqual(savedAttachments.map(item => item.id), [textAttachment.id, scannedPdf.id, textAttachment.id])
+  assert.match(savedAttachments[1].context, /INVOICE 2027/i)
+  const retained = await attachmentStore.remove('conversation_1', textAttachment.id)
+  assert.deepEqual(retained.map(item => item.id), [scannedPdf.id])
+  await attachmentStore.deleteConversation('conversation_1')
+  assert.deepEqual(await attachmentStore.list('conversation_1'), [])
+  await assert.rejects(attachmentStore.list('../invalid'), /Invalid conversation identifier/)
 
   console.log('workspace tools tests: PASS')
 } finally {

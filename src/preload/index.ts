@@ -7,6 +7,7 @@ import type { AgentExtensionsConfiguration, SkillsConfigFile, SubagentsConfigFil
 import type { ValidationCommand, ValidationConfig, ValidationConfigurationResult } from '@shared/validation'
 import type { AttachmentAnalysisResult, CodingAttachment, DiagnosticsRunResult, GitWorkspaceStatus, WorkspaceDiagnostic } from '@shared/workspace'
 import type { IndexStatus, SemanticSearchResponse } from '@shared/indexing'
+import type { AgentAttachmentContextInput, AgentContextSnapshot } from '@shared/context'
 
 // Types
 export interface IUMANAPI {
@@ -45,6 +46,9 @@ export interface IUMANAPI {
   // Coding attachments
   selectCodingAttachments: () => Promise<{ success: boolean; attachments: CodingAttachment[]; error?: string }>
   processClipboardImage: (request: { name?: string; mimeType: string; dataBase64: string }) => Promise<{ success: boolean; attachment?: CodingAttachment; error?: string }>
+  persistConversationAttachments: (conversationId: string, attachments: CodingAttachment[]) => Promise<{ success: boolean; attachments: CodingAttachment[]; error?: string }>
+  listConversationAttachments: (conversationId: string) => Promise<{ success: boolean; attachments: CodingAttachment[]; error?: string }>
+  deleteConversationAttachment: (conversationId: string, attachmentId: string) => Promise<{ success: boolean; attachments: CodingAttachment[]; error?: string }>
   analyzeCodingImages: (prompt: string, attachments: CodingAttachment[]) => Promise<AttachmentAnalysisResult>
   // Git
   getGitStatus: () => Promise<GitWorkspaceStatus>
@@ -167,6 +171,7 @@ export interface IUMANAPI {
   onAgentConfirmationRequest: (callback: (data: { requestId: string; toolName: string; args: Record<string, unknown> }) => void) => () => void
   respondAgentConfirmation: (requestId: string, approved: boolean) => Promise<{ success: boolean; error?: string }>
   onAgentToolOutput: (callback: (data: { toolName: string; chunk: string; stream: 'stdout' | 'stderr' }) => void) => () => void
+  onAgentContextSnapshot: (callback: (snapshot: AgentContextSnapshot) => void) => () => void
 }
 
 export interface Settings { 
@@ -255,6 +260,7 @@ export interface AgentRequest {
   editorContext?: {
     activeFile?: { path: string; content: string; isDirty: boolean }
     openFilePaths?: string[]
+    attachments?: AgentAttachmentContextInput[]
   }
 }
 
@@ -347,6 +353,9 @@ contextBridge.exposeInMainWorld('iuman', {
   // Coding attachments
   selectCodingAttachments: () => ipcRenderer.invoke('attachments:select'),
   processClipboardImage: (request: { name?: string; mimeType: string; dataBase64: string }) => ipcRenderer.invoke('attachments:clipboardImage', request),
+  persistConversationAttachments: (conversationId: string, attachments: CodingAttachment[]) => ipcRenderer.invoke('attachments:persistConversation', conversationId, attachments),
+  listConversationAttachments: (conversationId: string) => ipcRenderer.invoke('attachments:listConversation', conversationId),
+  deleteConversationAttachment: (conversationId: string, attachmentId: string) => ipcRenderer.invoke('attachments:deleteConversation', conversationId, attachmentId),
   analyzeCodingImages: (prompt: string, attachments: CodingAttachment[]) => ipcRenderer.invoke('attachments:analyzeImages', prompt, attachments),
   // Git
   getGitStatus: () => ipcRenderer.invoke('git:status'),
@@ -520,5 +529,10 @@ contextBridge.exposeInMainWorld('iuman', {
     const h = (_e: unknown, data: { toolName: string; chunk: string; stream: 'stdout' | 'stderr' }) => cb(data)
     ipcRenderer.on('agent:toolOutput', h)
     return () => ipcRenderer.removeListener('agent:toolOutput', h)
+  },
+  onAgentContextSnapshot: (cb: (snapshot: AgentContextSnapshot) => void) => {
+    const h = (_e: unknown, snapshot: AgentContextSnapshot) => cb(snapshot)
+    ipcRenderer.on('agent:contextSnapshot', h)
+    return () => ipcRenderer.removeListener('agent:contextSnapshot', h)
   }
 } satisfies IUMANAPI)

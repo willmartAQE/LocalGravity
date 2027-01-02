@@ -1,5 +1,9 @@
+import { execFile } from 'child_process'
 import { randomUUID } from 'crypto'
-import { extname } from 'path'
+import { existsSync, promises as fs } from 'fs'
+import { tmpdir } from 'os'
+import { extname, join, resolve } from 'path'
+import { promisify } from 'util'
 import mammoth from 'mammoth'
 import pdfParse from 'pdf-parse'
 import * as XLSX from 'xlsx'
@@ -11,6 +15,36 @@ const TEXT_EXTENSIONS = new Set(['.txt', '.md', '.markdown', '.json', '.jsonc', 
 const MAX_FILE_BYTES = 25 * 1024 * 1024
 const MAX_IMAGE_BYTES = 15 * 1024 * 1024
 const MAX_CONTEXT_CHARS = 1000000
+const execFileAsync = promisify(execFile)
+
+interface NativeDocumentResult {
+  pageCount: number
+  nativePages: number
+  ocrPages: number
+  pages: Array<{ page: number; nativeText: string; ocrText: string; usedOCR: boolean; confidence?: number }>
+}
+
+function documentOcrToolPath(): string | null {
+  const electronProcess = process as NodeJS.Process & { resourcesPath?: string; defaultApp?: boolean }
+  const candidates = [
+    electronProcess.resourcesPath && !electronProcess.defaultApp ? join(electronProcess.resourcesPath, 'document-tools', 'iuman-document-ocr') : '',
+    resolve(process.cwd(), 'build', 'iuman-document-ocr')
+  ].filter(Boolean)
+  return candidates.find(existsSync) || null
+}
+
+async function extractWithNativeOcr(buffer: Buffer): Promise<NativeDocumentResult | null> {
+  const tool = documentOcrToolPath()
+  if (!tool || process.platform !== 'darwin') return null
+  const path = join(tmpdir(), `iuman-pdf-${randomUUID()}.pdf`)
+  try {
+    await fs.writeFile(path, buffer, { mode: 0o600 })
+    const { stdout } = await execFileAsync(tool, [path], { timeout: 5 * 60 * 1000, maxBuffer: 20 * 1024 * 1024 })
+    return JSON.parse(stdout) as NativeDocumentResult
+  } finally {
+    await fs.rm(path, { force: true })
+  }
+}
 
 export function mimeForExtension(extension: string): string {
   return ({
@@ -52,6 +86,22 @@ export async function processAttachmentBuffer(name: string, buffer: Buffer, supp
     return { ...base, kind: 'image', context: `Image attachment: ${name} (${mimeType}, ${buffer.length} bytes).`, imageBase64, previewDataUrl: `data:${mimeType};base64,${imageBase64}` }
   }
   if (extension === '.pdf') {
+    const native = await extractWithNativeOcr(buffer).catch(() => null)
+    if (native) {
+      const pageSections = native.pages.map(result => {
+        const nativeText = result.nativeText.trim()
+        const ocrText = result.ocrText.trim()
+        const text = ocrText && ocrText !== nativeText
+          ? [nativeText, ocrText ? `[OCR TEXT${typeof result.confidence === 'number' ? ` · confidence ${(result.confidence * 100).toFixed(0)}%` : ''}]\n${ocrText}` : ''].filter(Boolean).join('\n\n')
+          : nativeText || ocrText
+        return `--- PDF PAGE ${result.page} OF ${native.pageCount} ---\n[Extraction: ${result.usedOCR ? 'OCR' : 'native text'}]\n${text}`
+      }).join('\n\n')
+      return {
+        ...base,
+        kind: 'document',
+        context: `PDF ${name}\nPages: ${native.pageCount}\nNative text pages: ${native.nativePages}\nOCR pages: ${native.ocrPages}\nProcessed pages: ${native.pages.length}/${native.pageCount}\n\n${safeText(pageSections)}`
+      }
+    }
     const pages: string[] = []
     const parsed = await pdfParse(buffer, {
       pagerender: async pageData => {

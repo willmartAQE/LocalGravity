@@ -6,6 +6,7 @@ import { SpecsPanel } from './SpecsPanel'
 import { useState, useEffect, useCallback, useRef, type ClipboardEvent } from 'react'
 import { DiffReviewDialog, ConfirmationDialog } from '../dialogs/ReviewDialogs'
 import type { CodingAttachment } from '@shared/workspace'
+import type { AgentAttachmentContextInput, AgentContextSnapshot } from '@shared/context'
 
 /**
  * Pannello centrale: cambia contenuto in base alla modalità
@@ -149,7 +150,11 @@ function ChatPanel({ activeFile }: { activeFile?: { path: string; name: string; 
   const [pendingConfirmation, setPendingConfirmation] = useState<{ requestId: string; toolName: string; args: Record<string, unknown> } | null>(null)
   const [pendingGeneratedChanges, setPendingGeneratedChanges] = useState<Array<{ path: string; content: string; originalContent: string }> | null>(null)
   const [attachments, setAttachments] = useState<CodingAttachment[]>([])
+  const [conversationAttachments, setConversationAttachments] = useState<CodingAttachment[]>([])
+  const [isLoadingConversationAttachments, setIsLoadingConversationAttachments] = useState(false)
   const [isProcessingAttachments, setIsProcessingAttachments] = useState(false)
+  const [contextSnapshot, setContextSnapshot] = useState<AgentContextSnapshot | null>(null)
+  const [showContextInspector, setShowContextInspector] = useState(false)
   const [pendingAutoSend, setPendingAutoSend] = useState(false)
   const messagesEndRef = useRef<HTMLDivElement>(null)
   // Ref sempre aggiornato sincronicamente: evita che onChatComplete legga
@@ -179,6 +184,24 @@ function ChatPanel({ activeFile }: { activeFile?: { path: string; name: string; 
   useEffect(() => {
     localStorage.setItem('iuman-chat-sidebar', showSidebar ? 'open' : 'closed')
   }, [showSidebar])
+
+  useEffect(() => {
+    let cancelled = false
+    setAttachments([])
+    setConversationAttachments([])
+    setContextSnapshot(null)
+    setShowContextInspector(false)
+    if (!activeConversationId) return () => { cancelled = true }
+    setIsLoadingConversationAttachments(true)
+    void window.iuman.listConversationAttachments(activeConversationId).then(result => {
+      if (cancelled) return
+      if (result.success) setConversationAttachments(result.attachments)
+      else showToast(result.error || 'Unable to load conversation attachments.', 'error')
+    }).finally(() => {
+      if (!cancelled) setIsLoadingConversationAttachments(false)
+    })
+    return () => { cancelled = true }
+  }, [activeConversationId, showToast])
 
   useEffect(() => {
     const unsubToken = window.iuman.onChatToken((token) => {
@@ -285,6 +308,10 @@ function ChatPanel({ activeFile }: { activeFile?: { path: string; name: string; 
       ))
     })
 
+    const unsubContextSnapshot = window.iuman.onAgentContextSnapshot?.((snapshot) => {
+      setContextSnapshot(snapshot)
+    })
+
     return () => {
       unsubToken();
       unsubComplete();
@@ -293,6 +320,7 @@ function ChatPanel({ activeFile }: { activeFile?: { path: string; name: string; 
       unsubToolResult?.();
       unsubConfirmation?.();
       unsubToolOutput?.()
+      unsubContextSnapshot?.()
     }
   }, [activeConversationId, addMessage, refreshFileTree, showToast])
 
@@ -337,6 +365,17 @@ function ChatPanel({ activeFile }: { activeFile?: { path: string; name: string; 
       return merged.slice(0, 10)
     })
   }, [])
+
+  const handleDeleteConversationAttachment = useCallback(async (attachmentId: string): Promise<void> => {
+    if (!activeConversationId) return
+    const result = await window.iuman.deleteConversationAttachment(activeConversationId, attachmentId)
+    if (!result.success) {
+      showToast(result.error || 'Unable to delete the conversation attachment.', 'error')
+      return
+    }
+    setConversationAttachments(result.attachments)
+    setAttachments(current => current.filter(item => item.id !== attachmentId))
+  }, [activeConversationId, showToast])
 
   const handleSelectAttachments = useCallback(async (): Promise<void> => {
     setIsProcessingAttachments(true)
@@ -427,24 +466,54 @@ function ChatPanel({ activeFile }: { activeFile?: { path: string; name: string; 
     setStreamingContent('')
 
     try {
-      let attachmentContext = ''
       if (submittedAttachments.length > 0) {
-        const textSections = submittedAttachments
+        const persisted = await window.iuman.persistConversationAttachments(conversationId, submittedAttachments)
+        if (persisted.success) setConversationAttachments(persisted.attachments)
+        else showToast(persisted.error || 'Attachments are available for this task but could not be saved for reuse.', 'warning')
+      }
+
+      let attachmentContext = ''
+      const attachmentContextDetails: AgentAttachmentContextInput[] = submittedAttachments.map(attachment => {
+        const pageMatch = attachment.context.match(/--- PDF PAGE \d+ OF (\d+) ---/)
+        return {
+          id: attachment.id,
+          name: attachment.name,
+          kind: attachment.kind,
+          pageCount: pageMatch ? Number(pageMatch[1]) : null,
+          totalCharacters: attachment.context.length,
+          includedCharacters: 0,
+          truncated: false
+        }
+      })
+      if (submittedAttachments.length > 0) {
+        const sections: Array<{ content: string; attachmentIds: string[] }> = submittedAttachments
           .filter(attachment => attachment.kind !== 'image')
-          .map(attachment => `[Attachment ID: ${attachment.id} | ${attachment.name} | ${attachment.kind}]\n${attachment.context}`)
+          .map(attachment => ({
+            content: `[Attachment ID: ${attachment.id} | ${attachment.name} | ${attachment.kind}]\n${attachment.context}`,
+            attachmentIds: [attachment.id]
+          }))
+        const imageAttachments = submittedAttachments.filter(attachment => attachment.kind === 'image')
         const imageResult = await window.iuman.analyzeCodingImages(userPrompt, submittedAttachments)
-        if (!imageResult.success && submittedAttachments.some(attachment => attachment.kind === 'image')) {
+        if (!imageResult.success && imageAttachments.length > 0) {
           throw new Error(imageResult.error || 'Unable to analyze image attachment')
         }
-        const sections = [...textSections, imageResult.context].filter(Boolean)
+        if (imageResult.context) sections.push({ content: imageResult.context, attachmentIds: imageAttachments.map(attachment => attachment.id) })
         let used = 0
-        attachmentContext = sections.map(section => {
+        const visibleSections: string[] = []
+        for (const section of sections) {
           const remaining = 16000 - used
-          if (remaining <= 0) return ''
-          const visible = section.slice(0, remaining)
+          const visible = remaining > 0 ? section.content.slice(0, remaining) : ''
+          if (visible) visibleSections.push(visible)
           used += visible.length
-          return visible
-        }).filter(Boolean).join('\n\n')
+          for (const attachmentId of section.attachmentIds) {
+            const details = attachmentContextDetails.find(item => item.id === attachmentId)
+            if (!details) continue
+            if (details.kind === 'image') details.totalCharacters = section.content.length
+            details.includedCharacters = visible.length
+            details.truncated = visible.length < section.content.length
+          }
+        }
+        attachmentContext = visibleSections.join('\n\n')
       }
       const agentPrompt = attachmentContext
         ? `${userPrompt}\n\nATTACHMENT CONTEXT (local extraction/vision):\n${attachmentContext}`
@@ -501,7 +570,8 @@ function ChatPanel({ activeFile }: { activeFile?: { path: string; name: string; 
                 isDirty: currentActiveFile.isDirty
               }
             : undefined,
-          openFilePaths: editorState.openFiles.map(f => f.path)
+          openFilePaths: editorState.openFiles.map(f => f.path),
+          attachments: attachmentContextDetails
         }
       })
     } catch (e) {
@@ -813,6 +883,89 @@ function ChatPanel({ activeFile }: { activeFile?: { path: string; name: string; 
               >
                 🔧 Refactor
               </button>
+            </div>
+          )}
+          {contextSnapshot && (
+            <div className="mb-2 rounded-lg border border-lg-border bg-lg-surface2/50">
+              <button
+                onClick={() => setShowContextInspector(value => !value)}
+                className="flex w-full items-center gap-2 px-2 py-1.5 text-left text-[10px] text-lg-text-dim hover:text-lg-text"
+              >
+                <span>{showContextInspector ? '▾' : '▸'}</span>
+                <span className="font-medium uppercase tracking-wide">Context Inspector</span>
+                <span className="truncate">{contextSnapshot.model}</span>
+                <span className="ml-auto font-mono">≈{contextSnapshot.budget.estimatedTokens.toLocaleString()} tokens</span>
+                {contextSnapshot.truncation.any && <span className="text-lg-warning">truncated</span>}
+              </button>
+              {showContextInspector && (
+                <div className="grid max-h-48 grid-cols-2 gap-x-4 gap-y-2 overflow-y-auto border-t border-lg-border px-2 py-2 text-[10px]">
+                  <div>
+                    <div className="font-medium text-lg-text">Model</div>
+                    <div className="break-all text-lg-text-dim">{contextSnapshot.model}</div>
+                  </div>
+                  <div>
+                    <div className="font-medium text-lg-text">Estimated prompt</div>
+                    <div className="text-lg-text-dim">{contextSnapshot.budget.estimatedCharacters.toLocaleString()} chars · ≈{contextSnapshot.budget.estimatedTokens.toLocaleString()} tokens</div>
+                  </div>
+                  <div>
+                    <div className="font-medium text-lg-text">Steering</div>
+                    <div className="text-lg-text-dim">{contextSnapshot.steering.length > 0 ? contextSnapshot.steering.map(item => `${item.id} (${item.reason})`).join(', ') : 'None'}</div>
+                  </div>
+                  <div>
+                    <div className="font-medium text-lg-text">Skills</div>
+                    <div className="text-lg-text-dim">{contextSnapshot.skills.length > 0 ? contextSnapshot.skills.join(', ') : 'None'}</div>
+                  </div>
+                  <div className="col-span-2">
+                    <div className="font-medium text-lg-text">Workspace sources</div>
+                    <div className="text-lg-text-dim">{contextSnapshot.semanticSources.length > 0 ? contextSnapshot.semanticSources.map(source => `${source.path}:${source.startLine}-${source.endLine}`).join(', ') : 'None'}</div>
+                  </div>
+                  <div className="col-span-2">
+                    <div className="font-medium text-lg-text">Attachments</div>
+                    <div className="text-lg-text-dim">{contextSnapshot.attachments.length > 0 ? contextSnapshot.attachments.map(attachment => `${attachment.name} · ${attachment.id.slice(0, 8)}${attachment.pageCount ? ` · ${attachment.pageCount} page${attachment.pageCount === 1 ? '' : 's'}` : ''}${attachment.truncated ? ' · truncated' : ''}`).join(', ') : 'None'}</div>
+                  </div>
+                  <div>
+                    <div className="font-medium text-lg-text">Hook context</div>
+                    <div className="text-lg-text-dim">{contextSnapshot.hooks.entries} entries · {contextSnapshot.hooks.characters.toLocaleString()} chars</div>
+                  </div>
+                  <div>
+                    <div className="font-medium text-lg-text">Truncation</div>
+                    <div className="text-lg-text-dim">{contextSnapshot.truncation.any ? Object.entries(contextSnapshot.truncation).filter(([key, value]) => key !== 'any' && value).map(([key]) => key).join(', ') : 'None'}</div>
+                  </div>
+                  <div className="col-span-2 text-[9px] text-lg-text-dim">Workspace excerpts and attachment text are treated as untrusted data.</div>
+                </div>
+              )}
+            </div>
+          )}
+          {activeConversationId && (isLoadingConversationAttachments || conversationAttachments.length > 0) && (
+            <div className="mb-2 rounded-lg border border-lg-border bg-lg-surface2/50 p-2">
+              <div className="mb-1.5 flex items-center justify-between">
+                <span className="text-[10px] font-medium uppercase tracking-wide text-lg-text-dim">Conversation attachments</span>
+                <span className="text-[9px] text-lg-text-dim">{isLoadingConversationAttachments ? 'Loading…' : `${conversationAttachments.length}/20 saved locally`}</span>
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {conversationAttachments.map(attachment => {
+                  const selected = attachments.some(item => item.id === attachment.id)
+                  return (
+                    <div key={attachment.id} className="flex max-w-[260px] items-center gap-1 rounded-md border border-lg-border bg-lg-surface px-1.5 py-1">
+                      <span className="truncate text-[10px] text-lg-text" title={attachment.name}>📎 {attachment.name}</span>
+                      <button
+                        onClick={() => addAttachments([attachment])}
+                        disabled={selected || attachments.length >= 10 || isLoading}
+                        className="whitespace-nowrap text-[9px] text-lg-accent hover:text-lg-accent-hover disabled:text-lg-text-dim"
+                        title={selected ? 'Already added to this message' : 'Reuse in this message'}
+                      >
+                        {selected ? 'Added' : '+ Add'}
+                      </button>
+                      <button
+                        onClick={() => void handleDeleteConversationAttachment(attachment.id)}
+                        disabled={isLoading}
+                        className="text-[10px] text-lg-text-dim hover:text-lg-error disabled:opacity-40"
+                        title="Delete saved attachment"
+                      >×</button>
+                    </div>
+                  )
+                })}
+              </div>
             </div>
           )}
           {attachments.length > 0 && (

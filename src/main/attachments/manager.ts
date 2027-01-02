@@ -1,14 +1,21 @@
 import { randomUUID } from 'crypto'
 import { promises as fs } from 'fs'
-import { extname, basename } from 'path'
+import { homedir } from 'os'
+import { extname, basename, join } from 'path'
 import { BrowserWindow, dialog } from 'electron'
 import { modelRouter } from '../routing/modelRouter'
 import { mimeForExtension, processAttachmentBuffer, safeText } from './extract'
+import { ConversationAttachmentStore } from './storage'
 import type { CodingAttachment, AttachmentAnalysisResult } from '@shared/workspace'
 
 export class AttachmentManager {
   private cache = new Map<string, { attachment: CodingAttachment; createdAt: number }>()
   private exports = new Map<string, { attachmentId: string; path: string; format: 'csv' | 'json' | 'text'; chunks: string[]; createdAt: number }>()
+  private readonly storage: ConversationAttachmentStore
+
+  constructor(storageRoot = join(homedir(), '.iuman', 'attachments')) {
+    this.storage = new ConversationAttachmentStore(storageRoot)
+  }
 
   private remember(attachment: CodingAttachment): CodingAttachment {
     this.cache.set(attachment.id, { attachment, createdAt: Date.now() })
@@ -19,6 +26,33 @@ export class AttachmentManager {
       if (Date.now() - session.createdAt > 60 * 60 * 1000 || this.exports.size > 50) this.exports.delete(id)
     }
     return attachment
+  }
+
+  async persistConversationAttachments(conversationId: string, attachments: CodingAttachment[]): Promise<CodingAttachment[]> {
+    const existing = await this.listConversationAttachments(conversationId)
+    const merged = [...existing]
+    for (const attachment of attachments) {
+      if (!merged.some(item => item.id === attachment.id)) merged.push(attachment)
+      this.remember(attachment)
+    }
+    return this.storage.write(conversationId, merged)
+  }
+
+  async listConversationAttachments(conversationId: string): Promise<CodingAttachment[]> {
+    const attachments = await this.storage.list(conversationId)
+    attachments.forEach(attachment => this.remember(attachment))
+    return attachments
+  }
+
+  async deleteConversationAttachment(conversationId: string, attachmentId: string): Promise<CodingAttachment[]> {
+    this.cache.delete(attachmentId)
+    return this.storage.remove(conversationId, attachmentId)
+  }
+
+  async deleteConversationAttachments(conversationId: string): Promise<void> {
+    const attachments = await this.storage.list(conversationId)
+    attachments.forEach(attachment => this.cache.delete(attachment.id))
+    await this.storage.deleteConversation(conversationId)
   }
 
   getAttachmentInfo(id: string): { success: boolean; data?: unknown; error?: string } {

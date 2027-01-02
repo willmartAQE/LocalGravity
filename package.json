@@ -1,6 +1,6 @@
 {
   "name": "iuman",
-  "version": "0.1.8",
+  "version": "0.1.9",
   "description": "Local-first agentic IDE with adaptive model routing",
   "main": "./out/main/index.js",
   "author": "IUMAN Team",
@@ -12,7 +12,7 @@
     "icon:mac": "bash scripts/generate-mac-icon.sh",
     "preview": "electron-vite preview",
     "postinstall": "electron-builder install-app-deps",
-    "build:mac": "npm run icon:mac && npm run build && electron-builder --mac --arm64",
+    "build:mac": "npm run native:document-tools && npm run icon:mac && npm run build && electron-builder --mac --arm64",
     "typecheck:node": "tsc --noEmit -p tsconfig.node.json",
     "typecheck:web": "tsc --noEmit -p tsconfig.web.json",
     "typecheck": "npm run typecheck:node && npm run typecheck:web",
@@ -28,7 +28,10 @@
     "test:workspace": "esbuild tests/workspace-tools.test.ts --bundle --packages=external --platform=node --format=esm --outfile=.iuman-workspace.test.mjs && ELECTRON_RUN_AS_NODE=1 node_modules/electron/dist/Electron.app/Contents/MacOS/Electron .iuman-workspace.test.mjs; code=$?; rm -f .iuman-workspace.test.mjs; exit $code",
     "test:indexing": "esbuild tests/indexing.test.ts --bundle --platform=node --format=esm --outfile=/tmp/iuman-indexing.test.mjs && node /tmp/iuman-indexing.test.mjs",
     "test": "npm run test:checkpoints && npm run test:updater && npm run test:specs && npm run test:steering && npm run test:mcp && npm run test:hooks && npm run test:agents && npm run test:validation && npm run test:extensions && npm run test:workspace && npm run test:indexing",
-    "release:checksums": "bash scripts/create-update-checksums.sh"
+    "release:checksums": "bash scripts/create-update-checksums.sh",
+    "native:document-tools": "bash scripts/build-document-tools.sh",
+    "npm:pack": "cd npm/iuman-cli && npm pack --dry-run --json",
+    "npm:publish": "cd npm/iuman-cli && npm publish --access public"
   },
   "dependencies": {
     "@modelcontextprotocol/client": "^2.6.0",
@@ -87,6 +90,10 @@
       {
         "from": "resources/bin",
         "to": "bin"
+      },
+      {
+        "from": "build/iuman-document-ocr",
+        "to": "document-tools/iuman-document-ocr"
       }
     ],
     "afterPack": "scripts/after-pack.cjs",

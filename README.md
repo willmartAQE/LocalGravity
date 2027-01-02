@@ -23,7 +23,8 @@ IUMAN is a local-first agentic IDE for Apple Silicon. It combines Monaco, worksp
 - Automatic post-task tests and independent review verdicts
 - Git changes, diffs, branches, commits, and workspace Problems panel
 - Incremental local code-aware workspace index and conceptual Search panel
-- Coding attachments for source files, PDF, DOCX, spreadsheets, images, and pasted screenshots
+- Coding attachments for source files, text PDFs, scanned PDFs with local OCR, DOCX, spreadsheets, images, and pasted screenshots
+- Persistent per-conversation attachments and a Context Inspector for Coding agent tasks
 - Automatic GitHub release checks with an in-app **Upgrade** button, verified download, install, and restart
 - Persistent terminal sessions with live output
 - Coding, Browser, and Writing modes
@@ -46,6 +47,17 @@ The current build is ad-hoc signed but not Apple-notarized. On first launch, use
 ```bash
 xattr -dr com.apple.quarantine /Applications/IUMAN.app
 ```
+
+### npm launcher
+
+The `iuman` package on npm is a lightweight launcher for the desktop application. It does not embed Electron, local models, or the macOS app bundle.
+
+```bash
+npm install --global iuman
+iuman
+```
+
+Install `IUMAN.app` from GitHub Releases first. The launcher opens `/Applications/IUMAN.app`, `~/Applications/IUMAN.app`, or the bundle specified by `IUMAN_APP_PATH`. Run `iuman --download` to open the official release page.
 
 ## Requirements
 
@@ -86,10 +98,16 @@ The Git tab shows the active branch, upstream divergence, staged and unstaged fi
 
 The Problems tab runs workspace `typecheck`, `lint`, `test`, or `build` scripts only when requested. TypeScript, ESLint, test, and generic command failures are normalized into clickable diagnostics. Clicking a file diagnostic opens Monaco at its line and column. **Explain** and **Fix** send the diagnostic to Coding; **Create Spec** creates a persistent remediation workflow.
 
-## Coding Attachments and Screenshots
+## Coding Attachments, OCR, and Context Inspector
 Use the paperclip in Coding to attach up to ten files, or paste screenshots directly into the chat input. IUMAN extracts local context from source/text files, JSON/YAML, logs, CSV, PDF, DOCX, XLS/XLSX, and other supported formats. Binary files remain metadata-only.
 
-Images are previewed locally and analyzed with an installed vision-capable Ollama model, preferring `gemma3:4b`. Image analysis transcribes visible text and error messages, then describes UI state, layouts, diagrams, and visual defects before the Coding router switches back to the appropriate coding model. PDFs are rendered and labeled page by page; `attachment_info`, `read_attachment_page`, `read_attachment`, and `search_attachment` let the agent verify page coverage and retrieve complete source text without Python or command-line parsing. For large generic CSV, JSON, or text extraction, IUMAN builds the output incrementally in memory and presents one final Diff Review before saving. Up to four images and 50 MB total attachments are accepted per message; model context is capped and loaded on demand.
+Images are previewed locally and analyzed with an installed vision-capable Ollama model, preferring `gemma3:4b`. Image analysis transcribes visible text and error messages, then describes UI state, layouts, diagrams, and visual defects before the Coding router switches back to the appropriate coding model.
+
+PDFs are labeled page by page. On Apple Silicon, a packaged ARM64 helper uses PDFKit for native text and Apple Vision for pages with fewer than 80 native text characters. OCR runs entirely on the Mac in English and Italian, and the extracted context records native/OCR page counts plus average recognition confidence where available. The generic `attachment_info`, `read_attachment_page`, `read_attachment`, and `search_attachment` tools let the agent verify page coverage and retrieve complete source text without Python, cloud OCR, or document-specific parsers. OCR quality still depends on scan resolution, rotation, handwriting, and source image quality.
+
+Submitted attachments are stored locally under `~/.iuman/attachments` with owner-only file permissions; IUMAN does not add separate application-level encryption. Each conversation retains up to 20 attachments. Saved attachment chips can be reused in later messages or deleted from the conversation. Active message attachments clear after sending while saved copies remain available.
+
+After a Coding task starts, the collapsible **Context Inspector** shows the selected model, Steering and Skill IDs, indexed workspace paths and line ranges, attachment IDs and PDF page counts, Hook context size, estimated prompt characters/tokens, and truncation flags. Workspace excerpts and attachment text are treated as untrusted data. For large generic CSV, JSON, or text extraction, IUMAN builds the output incrementally in memory and presents one final Diff Review before saving. Up to four images and 50 MB total attachments are accepted per message; model context is capped and loaded on demand.
 
 ## Automatic Updates
 IUMAN checks the latest stable GitHub release at startup, when the app regains focus after five minutes, and every fifteen minutes while running. When a newer version is available, an **Upgrade to x.y.z** button appears beside the IUMAN logo in the title bar. Clicking it:

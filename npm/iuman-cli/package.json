@@ -1,0 +1,40 @@
+{
+  "name": "iuman",
+  "version": "0.1.9",
+  "description": "Command-line launcher for the IUMAN local-first agentic IDE",
+  "license": "MIT",
+  "type": "module",
+  "bin": {
+    "iuman": "bin/iuman.mjs"
+  },
+  "files": [
+    "bin",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "os": [
+    "darwin"
+  ],
+  "keywords": [
+    "iuman",
+    "local-ai",
+    "agentic-ide",
+    "electron",
+    "apple-silicon",
+    "llama-cpp",
+    "ollama"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/willmartAQE/IUMAN.git"
+  },
+  "homepage": "https://github.com/willmartAQE/IUMAN#readme",
+  "bugs": {
+    "url": "https://github.com/willmartAQE/IUMAN/issues"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}

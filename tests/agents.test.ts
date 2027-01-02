@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { SkillManager } from '../src/main/agents/skills'
 import { SubagentManager } from '../src/main/agents/subagents'
+import { createAgentContextSnapshot } from '../src/main/agent/contextSnapshot'
 
 const root = await fs.mkdtemp(join(tmpdir(), 'iuman-agents-'))
 const userRoot = join(root, 'user')
@@ -96,6 +97,29 @@ try {
   await agents.saveWorkspaceConfig(savedAgents)
   assert.equal((await agents.listStatuses())[0].trusted, false)
   assert.equal(agents.getToolDefinitions().length, 0)
+
+  const snapshot = createAgentContextSnapshot({
+    model: 'qwen4-35b-a3b',
+    steering: [{ id: 'product', reason: 'always' }],
+    skills: ['code-review'],
+    semanticSources: [{ path: 'src/main.ts', startLine: 10, endLine: 20, score: 4.2 }],
+    attachments: [{ id: 'invoice-id', name: 'invoice.pdf', kind: 'document', pageCount: 2, totalCharacters: 20000, includedCharacters: 16000, truncated: true }],
+    hookContext: ['first hook', 'second'],
+    systemPromptCharacters: 6000,
+    messageCharacters: 2000,
+    historyTruncated: false,
+    activeFileTruncated: true,
+    semanticContextTruncated: false
+  })
+  assert.equal(snapshot.model, 'qwen4-35b-a3b')
+  assert.equal(snapshot.budget.estimatedCharacters, 8000)
+  assert.equal(snapshot.budget.estimatedTokens, 2000)
+  assert.deepEqual(snapshot.semanticSources[0], { path: 'src/main.ts', startLine: 10, endLine: 20, score: 4.2 })
+  assert.equal(snapshot.attachments[0].pageCount, 2)
+  assert.deepEqual(snapshot.hooks, { entries: 2, characters: 16 })
+  assert.equal(snapshot.truncation.attachments, true)
+  assert.equal(snapshot.truncation.activeFile, true)
+  assert.equal(snapshot.truncation.any, true)
   console.log('agents tests: PASS')
 } finally {
   await fs.rm(root, { recursive: true, force: true })
